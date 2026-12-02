@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Search patients</h1>
+<p class="lead">Match a first name, a last name, or both. Leave a box blank to ignore that part of the name.</p>
+<form class="inline" method="post">
+  <label>First name <input name="first_name" value="{{ request.form.get('first_name', '') }}"></label>
+  <label>Last name <input name="last_name" value="{{ request.form.get('last_name', '') }}"></label>
+  <button class="primary" type="submit">Search</button>
+</form>
+{% if rows is not none %}
+  <h2>{{ rows | length }} match{{ '' if rows | length == 1 else 'es' }}</h2>
+  {% include "rows.html" %}
+{% endif %}
+{% endblock %}

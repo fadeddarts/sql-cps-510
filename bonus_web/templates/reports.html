@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Reports</h1>
+<p class="lead">Shifts, current admissions, and medication stock.</p>
+<div class="cards">
+  {% for report_id, title, note, sql in reports %}
+    <a class="card" href="{{ url_for('report', report_id=report_id) }}">
+      <strong>{{ title }}</strong>
+      <span>{{ note }}</span>
+    </a>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block body %}
+<p class="back"><a href="{{ url_for('show_table', name=table) }}">{{ meta.label }}</a></p>
+<h1>{{ title }}</h1>
+<form class="record" method="post">
+  {% for field in fields %}
+    {% set current = display(values.get(field.name)) %}
+    {% set locked = mode == 'edit' and (field.name in meta.pk or not field.editable) %}
+    <label>
+      {{ field.name | lower }}
+      {% if field.choices %}
+        <select name="{{ field.name }}">
+          {% if not field.required %}<option value=""></option>{% endif %}
+          {% for choice in field.choices %}
+            <option value="{{ choice }}" {% if current == choice %}selected{% endif %}>{{ choice }}</option>
+          {% endfor %}
+        </select>
+      {% else %}
+        <input
+          name="{{ field.name }}"
+          value="{{ current }}"
+          {% if field.kind == 'int' %}inputmode="numeric"{% endif %}
+          {% if locked %}readonly{% endif %}
+          {% if field.kind == 'date' %}placeholder="2026-10-05 07:00:00"{% endif %}
+        >
+      {% endif %}
+    </label>
+  {% endfor %}
+  <button class="primary" type="submit">{% if mode == 'new' %}Add record{% else %}Save changes{% endif %}</button>
+</form>
+{% endblock %}
