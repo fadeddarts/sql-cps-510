@@ -1,234 +1,624 @@
-"""Local web interface for the CPS510 hospital database. Run with the school VPN on: python3 bonus_web/app.py. Login comes from DB_USER and DB_PASSWORD, or from CPS510_A9.py. Open http://127.0.0.1:5050."""
-import importlib.util, os
+"""Tkinter interface for the CPS510 hospital database.
+
+Live Oracle (school VPN required):
+
+    python3 bonus_web/app.py
+
+The window is the bonus GUI: drop, create, populate, query, search, update, delete, and exit.
+Login comes from DB_USER and DB_PASSWORD, or from CPS510_A9.py.
+"""
+
+import importlib.util
+import os
+import socket
+import threading
+import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from tkinter import messagebox, ttk
+
 import oracledb
-from flask import Flask, flash, redirect, render_template, request, url_for
-from jinja2 import DictLoader
+
 from schema import CREATE_STATEMENTS, DROP_ORDER, INSERT_STATEMENTS, REPORTS, TABLES
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DSN = "orsrv1.cs.torontomu.ca:1521/orcldb"
-PAGES = {
-    'base.html': '''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }} · Hospital records</title><style>:root { --bg: #f5f5f7; --surface: #fff; --surface-hover: #fafafc; --header: rgba(251, 251, 253, 0.8); --field: #f5f5f7; --border: #d2d2d7; --text: #1d1d1f; --muted: #6e6e73; --accent: #0071e3; --accent-hover: #0077ed; --accent-text: #fff; --focus: rgba(0, 113, 227, 0.18); --danger: #ff3b30; --shadow: 0 2px 12px rgba(0, 0, 0, 0.06); --chevron: rgba(0, 0, 0, 0.35); --caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5L6 6.5L11 1.5' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); --control-h: 40px; --control-radius: 10px; color-scheme: light; }html[data-theme="night"] { --bg: #0c0d10; --surface: #16181d; --surface-hover: #1d2027; --header: rgba(12, 13, 16, 0.82); --field: #12141a; --border: rgba(255, 255, 255, 0.08); --text: #f2f3f5; --muted: #9aa0ab; --accent: #e7e9ee; --accent-hover: #f5f6f8; --accent-text: #0c0d10; --focus: rgba(255, 255, 255, 0.16); --chevron: rgba(255, 255, 255, 0.45); --caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5L6 6.5L11 1.5' stroke='%239aa0ab' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); --danger: #e07a76; --shadow: none; color-scheme: dark; }* { box-sizing: border-box; }body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif; font-weight: 400; line-height: 1.47; letter-spacing: -0.01em; -webkit-font-smoothing: antialiased; }header { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; min-height: 52px; padding: 8px 28px; background: var(--header); border-bottom: 1px solid var(--border); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); }.brand { color: var(--text); font-size: 17px; font-weight: 600; letter-spacing: -0.022em; text-decoration: none; }nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }nav a { color: var(--text); text-decoration: none; font-size: 13px; font-weight: 400; padding: 6px 12px; border-radius: 980px; }nav a:hover { color: var(--accent); background: transparent; }nav a.active { color: var(--accent); background: transparent; }html[data-theme="night"] nav a.active { color: var(--text); background: var(--surface-hover); }.table-pick { max-width: 320px; margin: 0; }.table-pick select { width: 100%; }main { max-width: 1060px; margin: 0 auto; padding: 48px 28px 96px; }h1, h2, p, a, button, input, select, label, th, td { font-family: inherit; }h1 { margin: 0 0 4px; font-size: 40px; font-weight: 600; letter-spacing: -0.045em; line-height: 1.1; }h2 { margin: 0 0 14px; font-size: 21px; font-weight: 600; letter-spacing: -0.02em; text-transform: none; color: var(--text); }a { color: var(--accent); }.lead { margin: 8px 0 0; max-width: 36em; color: var(--muted); font-size: 17px; letter-spacing: -0.016em; }section { margin-top: 32px; }main > section:first-of-type { margin-top: 28px; }.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }.grid, .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }.button, button:not(.link):not(#theme-toggle) { display: inline-flex; align-items: center; justify-content: center; height: var(--control-h); border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: var(--control-radius); padding: 0 16px; text-decoration: none; font: inherit; font-size: 15px; font-weight: 500; letter-spacing: -0.01em; line-height: 1; cursor: pointer; box-shadow: none; transition: background 180ms ease, border-color 180ms ease, color 180ms ease; }.card { position: relative; display: block; min-height: 0; padding: 16px 40px 16px 16px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; text-decoration: none; box-shadow: var(--shadow); transition: background 180ms ease, border-color 180ms ease, transform 180ms ease; }.table-list { display: flex; flex-direction: column; }.entity { position: relative; display: flex; align-items: baseline; gap: 16px; padding: 11px 32px 11px 12px; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 10px; text-decoration: none; box-shadow: inset 0 -1px 0 var(--border); transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease; }.entity::after, .card::after { content: ""; position: absolute; top: 50%; right: 12px; width: 6px; height: 6px; border-top: 1.5px solid var(--chevron); border-right: 1.5px solid var(--chevron); transform: translateY(-50%) rotate(45deg); opacity: 0; transition: opacity 180ms ease, transform 180ms ease; }.button:hover, button:hover { background: var(--surface-hover); color: var(--text); }.card:hover { background: var(--surface-hover); border-color: var(--border); transform: translateY(-1px); }.entity:hover { background: var(--surface-hover); border-color: var(--border); box-shadow: none; }.entity:last-child { box-shadow: none; }.entity:hover::after, .card:hover::after, .entity:focus-visible::after, .card:focus-visible::after { opacity: 1; transform: translateY(-50%) translateX(2px) rotate(45deg); }.primary, button.primary, a.primary { background: var(--accent); border-color: transparent; color: var(--accent-text); }.primary:hover, button.primary:hover, a.primary:hover { background: var(--accent-hover); border-color: transparent; color: var(--accent-text); }.actions .button, .actions .button.primary { height: var(--control-h); min-width: 132px; padding: 0 16px; border-radius: var(--control-radius); border: 1px solid var(--border); background: var(--surface); color: var(--text); box-shadow: none; font-size: 15px; }.actions .button.primary { background: var(--surface-hover); }.actions .button:hover, .actions .button.primary:hover { background: var(--surface-hover); border-color: var(--border); color: var(--text); }.danger, button.danger { background: transparent; color: var(--danger); box-shadow: none; border: 1px solid var(--danger); }.danger:hover, button.danger:hover { background: transparent; color: var(--danger); }.card strong, .card span { display: block; }.entity strong, .card strong { font-size: 15px; font-weight: 600; letter-spacing: -0.02em; color: var(--text); }.entity strong { flex: 0 0 168px; }.entity span, .card span { margin-top: 4px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.35; letter-spacing: -0.01em; }.entity span { margin-top: 0; }#theme-toggle { width: 32px; height: 32px; margin-left: 8px; padding: 0; font-size: 15px; color: var(--text); background: transparent; border: 0; box-shadow: none; }.admin { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 20px; margin-top: 32px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: none; }.admin h2 { margin: 0 0 2px; font-size: 15px; }.admin p { margin: 0; max-width: 520px; color: var(--muted); font-size: 13px; }.admin .button { flex: 0 0 auto; }.panel, .record, .scroll { background: var(--surface); border-radius: 18px; box-shadow: var(--shadow); }.panel, .record { padding: 28px; }.panel { margin-top: 16px; }.record { max-width: 560px; margin-top: 24px; }.danger-panel { box-shadow: var(--shadow); }.panel p { margin: 0 0 16px; color: var(--muted); font-size: 15px; }.flash { padding: 14px 18px; border-radius: 14px; margin: 0 0 24px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-size: 15px; }.flash.error { color: var(--danger); }label { display: block; margin: 0 0 18px; font-size: 12px; font-weight: 600; letter-spacing: -0.01em; color: var(--muted); }input, select { display: block; width: 100%; height: var(--control-h); margin-top: 8px; padding: 0 14px; border: 1px solid var(--border); border-radius: var(--control-radius); background-color: var(--field); color: var(--text); font: inherit; font-size: 15px; line-height: var(--control-h); letter-spacing: -0.016em; transition: border-color 160ms ease, box-shadow 160ms ease; }select { appearance: none; -webkit-appearance: none; padding-right: 40px; background-image: var(--caret); background-repeat: no-repeat; background-position: right 16px center; background-size: 12px 8px; }input:hover, select:hover { border-color: var(--muted); }input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--focus); }button:focus-visible, a:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--focus); }input[readonly] { color: var(--muted); background: var(--bg); }::placeholder { color: var(--muted); opacity: 1; }.check { display: flex; gap: 10px; align-items: center; color: var(--text); font-size: 15px; font-weight: 400; }.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }form.inline { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; margin: 24px 0 8px; }form.inline label { margin: 0; flex: 1 1 200px; }form.inline input, form.inline select { width: 100%; }form.inline button, .record button { width: auto; margin-top: 0; }.scroll { overflow-x: auto; margin-top: 12px; }table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); font-variant-numeric: tabular-nums; }th, td { padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; white-space: nowrap; background: transparent; color: var(--text); }th { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: -0.01em; text-transform: none; }tbody tr:hover td { background: var(--surface-hover); }.title-row { display: flex; justify-content: space-between; gap: 16px; align-items: center; }.row-actions { display: flex; gap: 16px; align-items: center; }.row-actions form { margin: 0; }.row-actions a { font-weight: 400; text-decoration: none; }.row-actions a:hover { text-decoration: underline; }button.link { border: 0; background: transparent; color: var(--danger); padding: 0; border-radius: 0; box-shadow: none; font-weight: 400; }button.link:hover { background: transparent; text-decoration: underline; }.back { margin: 0 0 14px; }.back a { color: var(--accent); text-decoration: none; font-size: 14px; }.back a:hover { text-decoration: underline; }@media (max-width: 800px) {.grid, .cards { grid-template-columns: 1fr; }.entity { flex-direction: column; gap: 2px; align-items: flex-start; }.entity strong { flex-basis: auto; }header, main { padding-left: 20px; padding-right: 20px; }h1 { font-size: 32px; }}</style><script>try {var storedTheme = localStorage.getItem("theme");var theme = storedTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "night" : "day");document.documentElement.setAttribute("data-theme", theme);} catch (error) {}</script></head><body><header><a class="brand" href="{{ url_for('home') }}">Hospital records</a><nav><a href="{{ url_for('home') }}" {% if request.endpoint == 'home' %}class="active" aria-current="page"{% endif %}>Home</a><a href="{{ url_for('reports') }}" {% if request.endpoint in ('reports', 'report') %}class="active" aria-current="page"{% endif %}>Reports</a><a href="{{ url_for('search') }}" {% if request.endpoint == 'search' %}class="active" aria-current="page"{% endif %}>Search</a><a href="{{ url_for('setup') }}" {% if request.endpoint == 'setup' %}class="active" aria-current="page"{% endif %}>Setup</a><button type="button" id="theme-toggle" aria-label="Switch to night mode">☾</button></nav></header><main>{% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="flash {{ category }}">{{ message }}</p>{% endfor %}{% endwith %}{% block body %}{% endblock %}</main><script>(function () {var button = document.getElementById("theme-toggle");function paint() {var night = document.documentElement.getAttribute("data-theme") === "night";button.textContent = night ? "☾" : "☀";button.setAttribute("aria-label", night ? "Switch to day mode" : "Switch to night mode");}paint();button.addEventListener("click", function () {var next = document.documentElement.getAttribute("data-theme") === "night" ? "day" : "night";document.documentElement.setAttribute("data-theme", next);localStorage.setItem("theme", next);paint();});})();</script></body></html>''',
-    'index.html': '''{% extends "base.html" %}{% block body %}<h1>Home</h1>{% if not status.ready %}<section class="admin"><div><h2>Set up the database first</h2>{% if status.error %}<p>The database is not reachable. Connect to the school VPN, then create the tables and load the sample rows.</p>{% elif status.missing %}<p>The hospital tables are not in this account yet. Create them, then load the sample rows. Table pages stay closed until that is done.</p>{% else %}<p>The tables exist, but they have no rows. Load the sample records before opening a table.</p>{% endif %}</div><a class="button primary" href="{{ url_for('setup') }}">Open setup</a></section>{% else %}<section><h2>Tables</h2><label class="table-pick">Open a table<select aria-label="Open a table" onchange="if (this.value) window.location = this.value"><option value="" selected disabled>Select a table</option>{% for key, meta in tables.items() %}<option value="{{ url_for('show_table', name=key) }}">{{ meta.label }}</option>{% endfor %}</select></label></section><section><h2>Daily lookups</h2><div class="actions"><a class="button primary" href="{{ url_for('search') }}">Search patients</a><a class="button" href="{{ url_for('reports') }}">Reports</a></div></section><section class="admin"><div><h2>Database setup</h2><p>Create tables, load sample rows, or remove them. These change the account.</p></div><a class="button" href="{{ url_for('setup') }}">Open setup</a></section>{% endif %}{% endblock %}''',
-    'setup.html': '''{% extends "base.html" %}{% block body %}<h1>Setup</h1><p class="lead">These actions change the hospital tables in this Oracle account. Create builds the empty tables. Sample rows load only when those tables are empty and their ids start at 1.</p><section class="panel danger-panel"><h2>Drop tables</h2><p>Removes the hospital tables. Related tables are cleared first: {{ drop_order | join(', ') | lower }}.</p><form method="post"><input type="hidden" name="action" value="drop"><label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand this deletes the hospital tables in this account.</label><button class="danger" type="submit">Drop tables</button></form></section><section class="panel"><h2>Create tables</h2><p>Builds the nine hospital tables if they are not already there.</p><form method="post"><input type="hidden" name="action" value="create"><button type="submit">Create tables</button></form></section><section class="panel"><h2>Load sample records</h2><p>Inserts the sample hospital rows. Run this on empty tables.</p><form method="post"><input type="hidden" name="action" value="populate"><button type="submit">Load sample records</button></form></section>{% endblock %}''',
-    'search.html': '''{% extends "base.html" %}{% block body %}<h1>Search patients</h1><p class="lead">Match a first name, a last name, or both. Leave a box blank to ignore that part of the name.</p><form class="inline" method="post"><label>First name <input name="first_name" value="{{ request.form.get('first_name', '') }}"></label><label>Last name <input name="last_name" value="{{ request.form.get('last_name', '') }}"></label><button class="primary" type="submit">Search</button></form>{% if rows is not none %}<h2>{{ rows | length }} match{{ '' if rows | length == 1 else 'es' }}</h2>{% include "rows.html" %}{% endif %}{% endblock %}''',
-    'reports.html': '''{% extends "base.html" %}{% block body %}<h1>Reports</h1><p class="lead">Shifts, current admissions, and medication stock.</p><div class="cards">{% for report_id, title, note, sql in reports %}<a class="card" href="{{ url_for('report', report_id=report_id) }}"><strong>{{ title }}</strong><span>{{ note }}</span></a>{% endfor %}</div>{% endblock %}''',
-    'report.html': '''{% extends "base.html" %}{% block body %}<p class="back"><a href="{{ url_for('reports') }}">All reports</a></p><h1>{{ title }}</h1><p class="lead">{{ note }}</p>{% include "rows.html" %}{% endblock %}''',
-    'table.html': '''{% extends "base.html" %}{% block body %}<p class="back"><a href="{{ url_for('home') }}">Home</a></p><div class="title-row"><h1>{{ meta.label }}</h1><a class="button primary" href="{{ url_for('create_row', name=table) }}">Add record</a></div><p class="lead">{{ rows | length }} record{{ '' if rows | length == 1 else 's' }}. Update and delete use the primary key{% if meta.pk | length > 1 %}: {{ meta.pk | join(' and ') | lower }}{% else %}.{% endif %}</p><div class="scroll"><table><thead><tr>{% for column in columns %}<th>{{ column | lower }}</th>{% endfor %}<th></th></tr></thead><tbody>{% for row in rows %}<tr>{% for column in columns %}<td>{{ display(row[column]) }}</td>{% endfor %}<td class="row-actions"><a href="{{ url_for('edit_row', name=table) }}?{{ pk_query(table, row) }}">Update</a><form method="post" action="{{ url_for('delete_row', name=table) }}" onsubmit="return confirm('Delete this record?');">{% for key in meta.pk %}<input type="hidden" name="{{ key }}" value="{{ display(row[key]) }}">{% endfor %}<button type="submit" class="link">Delete</button></form></td></tr>{% else %}<tr><td colspan="{{ (columns | length) + 1 }}">No records. Create the tables and load the sample data from Setup if this table is missing.</td></tr>{% endfor %}</tbody></table></div>{% endblock %}''',
-    'form.html': '''{% extends "base.html" %}{% block body %}<p class="back"><a href="{{ url_for('show_table', name=table) }}">{{ meta.label }}</a></p><h1>{{ title }}</h1><form class="record" method="post">{% for field in fields %}{% set current = display(values.get(field.name)) %}{% set locked = mode == 'edit' and (field.name in meta.pk or not field.editable) %}<label>{{ field.name | lower }}{% if field.choices %}<select name="{{ field.name }}">{% if not field.required %}<option value=""></option>{% endif %}{% for choice in field.choices %}<option value="{{ choice }}" {% if current == choice %}selected{% endif %}>{{ choice }}</option>{% endfor %}</select>{% else %}<input name="{{ field.name }}" value="{{ current }}"{% if field.kind == 'int' %}inputmode="numeric"{% endif %}{% if locked %}readonly{% endif %}{% if field.kind == 'date' %}placeholder="2026-10-05 07:00:00"{% endif %}>{% endif %}</label>{% endfor %}<button class="primary" type="submit">{% if mode == 'new' %}Add record{% else %}Save changes{% endif %}</button></form>{% endblock %}''',
-    'rows.html': '''<div class="scroll"><table><thead><tr>{% for column in columns %}<th>{{ column | lower }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for column in columns %}<td>{{ display(row[column]) }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="{{ columns | length or 1 }}">No records.</td></tr>{% endfor %}</tbody></table></div>''',
-}
-
-app = Flask(__name__); app.secret_key = os.urandom(24); app.jinja_loader = DictLoader(PAGES)
-
-@app.context_processor
-def inject_tables(): return {"tables": TABLES}
-
+BG = "#f5f5f7"
+SURFACE = "#ffffff"
+TEXT = "#1d1d1f"
+MUTED = "#6e6e73"
+ACCENT = "#0071e3"
+DANGER = "#ff3b30"
 def load_login():
-    user = os.environ.get("DB_USER", "").strip(); password = os.environ.get("DB_PASSWORD", ""); dsn = os.environ.get("DB_DSN", DEFAULT_DSN).strip() or DEFAULT_DSN
-    if user and password and user != "your_username": return user, password, dsn
+    """Read DB_USER, DB_PASSWORD, and DB_DSN. Fall back to CPS510_A9.py. Never store the password in this file."""
+    user = os.environ.get("DB_USER", "").strip()
+    password = os.environ.get("DB_PASSWORD", "")
+    dsn = os.environ.get("DB_DSN", DEFAULT_DSN).strip() or DEFAULT_DSN
+    if user and password and user != "your_username":
+        return user, password, dsn
     for path in (ROOT / "CPS510_A9.py", ROOT / "Assignment9" / "CPS510_A9.py"):
-        if not path.exists(): continue
-        spec = importlib.util.spec_from_file_location("cps510_existing_login", path); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-        found_user = str(getattr(module, "DB_USER", "")).strip(); found_password = str(getattr(module, "DB_PASSWORD", ""))
-        if found_user and found_password and found_user != "your_username": return found_user, found_password, getattr(module, "DB_DSN", dsn)
+        if not path.exists():
+            continue
+        spec = importlib.util.spec_from_file_location("cps510_existing_login", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        found_user = str(getattr(module, "DB_USER", "")).strip()
+        found_password = str(getattr(module, "DB_PASSWORD", ""))
+        if found_user and found_password and found_user != "your_username":
+            return found_user, found_password, getattr(module, "DB_DSN", dsn)
     return None
 
-def connect():
-    login = load_login()
-    if login is None: raise RuntimeError("No database login found. Set DB_USER and DB_PASSWORD, or put them in CPS510_A9.py.")
-    user, password, dsn = login; return oracledb.connect(user=user, password=password, dsn=dsn)
 
-def db_error(exc): return getattr(exc, "message", None) or str(exc)
+def open_cursor():
+    """Open a connection the way the course handout does.
+
+    python-oracledb uses thin mode, so this does not need a JDBC jar or an Oracle client.
+    The username and password stay out of this file.
+    """
+    login = load_login()
+    if login is None:
+        raise RuntimeError("No database login found. Set DB_USER and DB_PASSWORD, or put them in CPS510_A9.py.")
+    user, password, dsn = login
+    result = {}
+
+    def attempt():
+        try:
+            connection = oracledb.connect(
+                user=user,
+                password=password,
+                dsn=dsn,
+                tcp_connect_timeout=5,
+            )
+            result["connection"] = connection
+            result["cursor"] = connection.cursor()
+        except Exception as exc:
+            result["error"] = exc
+
+    worker = threading.Thread(target=attempt, daemon=True)
+    worker.start()
+    worker.join(6)
+    if worker.is_alive():
+        raise TimeoutError("timed out")
+    if "error" in result:
+        raise result["error"]
+    return result["connection"], result["cursor"]
+
+
+def close_cursor(connection, cursor):
+    if cursor is not None:
+        cursor.close()
+    if connection is not None:
+        connection.close()
+
+
+def explain(exc):
+    text = getattr(exc, "message", None) or str(exc)
+    lowered = text.lower()
+    if isinstance(exc, socket.gaierror) or any(marker in lowered for marker in ("nodename nor servname", "errno 8", "dpy-6005", "timed out", "network is unreachable", "connection refused", "no route to host")):
+        return "Cannot reach the school database. Connect to the TMU VPN, then try again."
+    return text
+
 
 def display(value):
-    if value is None: return ""
-    if isinstance(value, datetime): return value.strftime("%Y-%m-%d %H:%M:%S")
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
     return str(value)
+
 
 def parse_value(column, raw):
     text = (raw or "").strip()
     if text == "":
-        if column["required"]: raise ValueError(f"{column['name']} is required.")
+        if column["required"]:
+            raise ValueError(f"{column['name']} is required.")
         return None
     kind = column["kind"]
     if kind == "int":
-        try: return int(text)
-        except ValueError as exc: raise ValueError(f"{column['name']} must be a whole number.") from exc
+        try:
+            return int(text)
+        except ValueError as exc:
+            raise ValueError(f"{column['name']} must be a whole number.") from exc
     if kind == "date":
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
-            try: return datetime.strptime(text, fmt)
-            except ValueError: continue
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                continue
         raise ValueError(f"{column['name']} must look like 2026-10-05 07:00:00.")
-    if column["choices"] and text.upper() not in column["choices"]: raise ValueError(f"{column['name']} must be {' or '.join(column['choices'])}.")
+    if column["choices"]:
+        if text.upper() not in column["choices"]:
+            raise ValueError(f"{column['name']} must be {' or '.join(column['choices'])}.")
+        return text.upper()
     return text
 
-def table_or_404(name):
-    key = (name or "").upper(); return key if key in TABLES else None
 
 def fetch_dicts(cursor):
     columns = [item[0] for item in cursor.description]
     rows = [{column: value for column, value in zip(columns, record)} for record in cursor.fetchall()]
     return columns, rows
 
-def pk_from_request(table):
-    values = {}
-    for name in TABLES[table]["pk"]:
-        column = next(item for item in TABLES[table]["columns"] if item["name"] == name); values[name] = parse_value(column, request.values.get(name))
-    return values
-
-def form_values(table, source):
-    return {column["name"]: parse_value(column, source.get(column["name"])) for column in TABLES[table]["columns"] if column["insert"] or column["editable"]}
 
 def where_clause(table, keys):
-    parts = [f"{name.lower()} = :pk_{name.lower()}" for name in TABLES[table]["pk"]]; binds = {f"pk_{name.lower()}": keys[name] for name in TABLES[table]["pk"]}
+    parts = [f"{name.lower()} = :pk_{name.lower()}" for name in TABLES[table]["pk"]]
+    binds = {f"pk_{name.lower()}": keys[name] for name in TABLES[table]["pk"]}
     return " AND ".join(parts), binds
 
+
 def database_status():
+    """True only when all 9 tables exist and at least one has rows."""
     names = list(TABLES)
+    connection = cursor = None
     try:
-        with connect() as connection:
-            cursor = connection.cursor(); binds = {f"t{i}": name for i, name in enumerate(names)}; placeholders = ", ".join(f":{key}" for key in binds)
-            cursor.execute(f"SELECT table_name FROM user_tables WHERE table_name IN ({placeholders})", binds)
-            present = {row[0] for row in cursor}; missing = [name for name in names if name not in present]; populated = False
-            if not missing:
-                for name in names:
-                    cursor.execute(f"SELECT COUNT(*) FROM {name}")
-                    if cursor.fetchone()[0]: populated = True; break
-            return {"ready": not missing and populated, "missing": missing, "error": None}
-    except Exception as exc: return {"ready": False, "missing": [], "error": db_error(exc)}
-
-@app.route("/")
-def home(): return render_template("index.html", tables=TABLES, status=database_status(), title="Home")
-
-@app.route("/setup", methods=["GET", "POST"])
-def setup():
-    if request.method == "POST":
-        action = request.form.get("action")
-        try:
-            with connect() as connection:
-                cursor = connection.cursor()
-                if action == "drop":
-                    if request.form.get("confirm") != "yes":
-                        flash("Tick the confirmation box before dropping the tables.", "error"); return redirect(url_for("setup"))
-                    dropped = []
-                    for table in DROP_ORDER:
-                        try: cursor.execute(f"DROP TABLE {table} CASCADE CONSTRAINTS"); dropped.append(table.lower())
-                        except oracledb.DatabaseError as exc:
-                            code = getattr(getattr(exc, "args", [None])[0], "code", None)
-                            if code != 942: raise
-                    connection.commit(); flash("Dropped: " + (", ".join(dropped) or "nothing was present."), "ok")
-                elif action == "create":
-                    for statement in CREATE_STATEMENTS: cursor.execute(statement)
-                    flash("Created all 9 tables.", "ok")
-                elif action == "populate":
-                    for statement in INSERT_STATEMENTS: cursor.execute(statement)
-                    connection.commit(); flash("Loaded the sample hospital records.", "ok")
-                else: flash("Unknown setup action.", "error")
-        except Exception as exc: flash(db_error(exc), "error")
-        return redirect(url_for("setup"))
-    return render_template("setup.html", drop_order=DROP_ORDER, title="Setup")
-
-@app.route("/reports")
-def reports(): return render_template("reports.html", reports=REPORTS, title="Reports")
-
-@app.route("/reports/<report_id>")
-def report(report_id):
-    chosen = next((item for item in REPORTS if item[0] == report_id), None)
-    if chosen is None: flash("That report does not exist.", "error"); return redirect(url_for("reports"))
-    _, title, note, sql = chosen
-    try:
-        with connect() as connection:
-            cursor = connection.cursor(); cursor.execute(sql); columns, rows = fetch_dicts(cursor)
-    except Exception as exc: flash(db_error(exc), "error"); return redirect(url_for("reports"))
-    return render_template("report.html", title=title, note=note, columns=columns, rows=rows, display=display)
-
-@app.route("/search", methods=["GET", "POST"])
-def search():
-    rows, columns = None, []
-    if request.method == "POST":
-        first_name = request.form.get("first_name", "").strip().lower(); last_name = request.form.get("last_name", "").strip().lower()
-        try:
-            with connect() as connection:
-                cursor = connection.cursor()
-                cursor.execute("SELECT * FROM patient WHERE LOWER(first_name) LIKE :fname AND LOWER(last_name) LIKE :lname ORDER BY patient_id", {"fname": f"%{first_name}%", "lname": f"%{last_name}%"})
-                columns, rows = fetch_dicts(cursor)
-        except Exception as exc: flash(db_error(exc), "error")
-    return render_template("search.html", title="Search patients", columns=columns, rows=rows, display=display)
-
-@app.route("/table/<name>")
-def show_table(name):
-    table = table_or_404(name)
-    if table is None: flash("That table is not part of this application.", "error"); return redirect(url_for("home"))
-    try:
-        with connect() as connection:
-            cursor = connection.cursor(); cursor.execute(f"SELECT * FROM {table}"); columns, rows = fetch_dicts(cursor)
+        connection, cursor = open_cursor()
+        binds = {f"t{index}": name for index, name in enumerate(names)}
+        placeholders = ", ".join(f":{key}" for key in binds)
+        cursor.execute(f"SELECT table_name FROM user_tables WHERE table_name IN ({placeholders})", binds)
+        present = {row[0] for row in cursor}
+        missing = [name for name in names if name not in present]
+        populated = False
+        if not missing:
+            for name in names:
+                cursor.execute(f"SELECT COUNT(*) FROM {name}")
+                if cursor.fetchone()[0]:
+                    populated = True
+                    break
+        return {"ready": not missing and populated, "missing": missing, "error": None}
     except Exception as exc:
-        flash(db_error(exc), "error"); columns, rows = [], []
-    return render_template("table.html", table=table, meta=TABLES[table], columns=columns, rows=rows, display=display, title=TABLES[table]["label"])
+        return {"ready": False, "missing": [], "error": explain(exc)}
+    finally:
+        close_cursor(connection, cursor)
 
-@app.route("/table/<name>/new", methods=["GET", "POST"])
-def create_row(name):
-    table = table_or_404(name)
-    if table is None: flash("That table is not part of this application.", "error"); return redirect(url_for("home"))
-    meta = TABLES[table]
-    if request.method == "POST":
-        try:
-            values = form_values(table, request.form); insert_columns = [column for column in meta["columns"] if column["insert"]]
-            names = ", ".join(column["name"].lower() for column in insert_columns); binds = ", ".join(f":{column['name'].lower()}" for column in insert_columns)
-            payload = {column["name"].lower(): values[column["name"]] for column in insert_columns}
-            with connect() as connection:
-                cursor = connection.cursor(); cursor.execute(f"INSERT INTO {table} ({names}) VALUES ({binds})", payload); connection.commit()
-            flash(f"Added a {meta['label'].lower()} record.", "ok"); return redirect(url_for("show_table", name=table))
-        except Exception as exc: flash(db_error(exc), "error")
-    fields = [column for column in meta["columns"] if column["insert"]]
-    return render_template("form.html", table=table, meta=meta, fields=fields, values={}, mode="new", display=display, title=f"New {meta['label'].lower()}")
 
-@app.route("/table/<name>/edit", methods=["GET", "POST"])
-def edit_row(name):
-    table = table_or_404(name)
-    if table is None: flash("That table is not part of this application.", "error"); return redirect(url_for("home"))
-    meta = TABLES[table]
-    try: keys = pk_from_request(table)
-    except ValueError as exc: flash(str(exc), "error"); return redirect(url_for("show_table", name=table))
-    if request.method == "POST":
-        try:
-            values = form_values(table, request.form)
-            editable = [column for column in meta["columns"] if column["editable"] and column["name"] not in meta["pk"]]
-            assignments = ", ".join(f"{column['name'].lower()} = :{column['name'].lower()}" for column in editable)
-            clause, key_binds = where_clause(table, keys); payload = {column["name"].lower(): values[column["name"]] for column in editable}; payload.update(key_binds)
-            with connect() as connection:
-                cursor = connection.cursor(); cursor.execute(f"UPDATE {table} SET {assignments} WHERE {clause}", payload)
-                if cursor.rowcount == 0: connection.rollback(); flash("No matching record was updated.", "error")
-                else: connection.commit(); flash(f"Updated the {meta['label'].lower()} record.", "ok")
-            return redirect(url_for("show_table", name=table))
-        except Exception as exc: flash(db_error(exc), "error")
-    clause, key_binds = where_clause(table, keys)
+def query(sql, binds=None):
+    """Run a SELECT and return column names plus row dictionaries."""
+    connection, cursor = open_cursor()
     try:
-        with connect() as connection:
-            cursor = connection.cursor(); cursor.execute(f"SELECT * FROM {table} WHERE {clause}", key_binds); _, rows = fetch_dicts(cursor)
-    except Exception as exc: flash(db_error(exc), "error"); return redirect(url_for("show_table", name=table))
-    if not rows: flash("That record was not found.", "error"); return redirect(url_for("show_table", name=table))
-    fields = [column for column in meta["columns"] if column["editable"] or column["name"] in meta["pk"]]
-    return render_template("form.html", table=table, meta=meta, fields=fields, values=rows[0], mode="edit", display=display, title=f"Edit {meta['label'].lower()}")
+        cursor.execute(sql, binds or {})
+        return fetch_dicts(cursor)
+    finally:
+        close_cursor(connection, cursor)
 
-@app.route("/table/<name>/delete", methods=["POST"])
-def delete_row(name):
-    table = table_or_404(name)
-    if table is None: flash("That table is not part of this application.", "error"); return redirect(url_for("home"))
-    try:
-        keys = pk_from_request(table); clause, key_binds = where_clause(table, keys)
-        with connect() as connection:
-            cursor = connection.cursor(); cursor.execute(f"DELETE FROM {table} WHERE {clause}", key_binds)
-            if cursor.rowcount == 0: connection.rollback(); flash("No matching record was deleted.", "error")
-            else: connection.commit(); flash("Record deleted.", "ok")
-    except Exception as exc: flash(db_error(exc), "error")
-    return redirect(url_for("show_table", name=table))
 
-@app.template_global()
-def pk_query(table, row): return "&".join(f"{name}={quote(display(row.get(name)))}" for name in TABLES[table]["pk"])
+class HospitalApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Hospital records")
+        self.geometry("1080x700")
+        self.minsize(860, 560)
+        self.configure(background=BG)
+        self._style()
+        self._chrome()
+        self._home_check = 0
+        self._home_results = {}
+        self.attributes("-topmost", True)
+        self.after(400, lambda: self.attributes("-topmost", False))
+        self.after(50, self.show_home)
 
-if __name__ == "__main__": app.run(host="127.0.0.1", port=5050, debug=False)
+    def _style(self):
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", background=BG, foreground=TEXT, font=("Helvetica", 13))
+        style.configure("TFrame", background=BG)
+        style.configure("Card.TFrame", background=SURFACE)
+        style.configure("TLabel", background=BG, foreground=TEXT)
+        style.configure("Card.TLabel", background=SURFACE, foreground=TEXT)
+        style.configure("Title.TLabel", background=BG, foreground=TEXT, font=("Helvetica", 28, "bold"))
+        style.configure("Muted.TLabel", background=BG, foreground=MUTED)
+        style.configure("CardMuted.TLabel", background=SURFACE, foreground=MUTED)
+        style.configure("TButton", padding=(14, 8), font=("Helvetica", 13))
+        style.configure("Accent.TButton", padding=(14, 8), background=ACCENT, foreground="#ffffff", font=("Helvetica", 13, "bold"))
+        style.map("Accent.TButton", background=[("active", "#0077ed"), ("pressed", "#0066cc")])
+        style.configure("Danger.TButton", padding=(14, 8), foreground=DANGER)
+        style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=28, font=("Helvetica", 12))
+        style.configure("Treeview.Heading", font=("Helvetica", 11, "bold"), foreground=MUTED)
+        style.configure("TEntry", padding=6)
+        style.configure("TCombobox", padding=6)
+
+    def _chrome(self):
+        bar = ttk.Frame(self, padding=(20, 12))
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Hospital records", font=("Helvetica", 16, "bold")).pack(side="left")
+        nav = ttk.Frame(bar)
+        nav.pack(side="right")
+        for label, command in (("Home", self.show_home), ("Search", self.show_search), ("Reports", self.show_reports), ("Setup", self.show_setup), ("Exit", self.destroy)):
+            ttk.Button(nav, text=label, command=command).pack(side="left", padx=4)
+        self.body = ttk.Frame(self, padding=(24, 8, 24, 16))
+        self.body.pack(fill="both", expand=True)
+        self.status_label = ttk.Label(self, text="", style="Muted.TLabel", padding=(24, 8))
+        self.status_label.pack(fill="x")
+
+    def clear(self):
+        for child in self.body.winfo_children():
+            child.destroy()
+
+    def status(self, text):
+        self.status_label.configure(text=text)
+
+    def show_home(self):
+        self.clear()
+        self._home_check += 1
+        token = self._home_check
+        self.status("Checking the database...")
+        ttk.Label(self.body, text="Home", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(self.body, text="Checking the database...", style="Muted.TLabel").pack(anchor="w", pady=(12, 0))
+        self.lift()
+        self.update_idletasks()
+        threading.Thread(target=self._finish_home, args=(token,), daemon=True).start()
+        self.after(200, lambda: self._poll_home(token))
+
+    def _finish_home(self, token):
+        self._home_results[token] = database_status()
+
+    def _poll_home(self, token):
+        if token != self._home_check:
+            return
+        status = self._home_results.pop(token, None)
+        if status is None:
+            self.after(200, lambda: self._poll_home(token))
+            return
+        self._render_home(token, status)
+
+    def _render_home(self, token, status):
+        if token != self._home_check:
+            return
+        self.clear()
+        ttk.Label(self.body, text="Home", style="Title.TLabel").pack(anchor="w")
+        if not status["ready"]:
+            card = ttk.Frame(self.body, style="Card.TFrame", padding=20)
+            card.pack(fill="x", pady=(20, 0))
+            ttk.Label(card, text="Set up the database first", style="Card.TLabel", font=("Helvetica", 16, "bold")).pack(anchor="w")
+            if status["error"]:
+                note = status["error"]
+            elif status["missing"]:
+                note = "The hospital tables are not in this account yet. Create them, then load the sample rows."
+            else:
+                note = "The tables exist, but they have no rows. Load the sample records before opening a table."
+            ttk.Label(card, text=note, style="CardMuted.TLabel", wraplength=720).pack(anchor="w", pady=(6, 12))
+            ttk.Button(card, text="Open setup", style="Accent.TButton", command=self.show_setup).pack(anchor="w")
+            self.status("Tables stay closed until the database is ready.")
+            return
+        self.status("Connected.")
+        ttk.Label(self.body, text="Open a table", style="Muted.TLabel").pack(anchor="w", pady=(22, 6))
+        grid = ttk.Frame(self.body)
+        grid.pack(anchor="w", fill="x")
+        for index, name in enumerate(TABLES):
+            ttk.Button(
+                grid,
+                text=TABLES[name]["label"],
+                command=lambda table=name: self.show_table(table),
+            ).grid(row=index // 3, column=index % 3, padx=4, pady=4, sticky="ew")
+        for column in range(3):
+            grid.columnconfigure(column, weight=1)
+        actions = ttk.Frame(self.body)
+        actions.pack(anchor="w", pady=(28, 0))
+        ttk.Label(actions, text="Daily lookups", font=("Helvetica", 16, "bold")).pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(actions)
+        row.pack(anchor="w")
+        ttk.Button(row, text="Search patients", style="Accent.TButton", command=self.show_search).pack(side="left", padx=(0, 8))
+        ttk.Button(row, text="Reports", command=self.show_reports).pack(side="left")
+        card = ttk.Frame(self.body, style="Card.TFrame", padding=20)
+        card.pack(fill="x", pady=(28, 0))
+        ttk.Label(card, text="Database setup", style="Card.TLabel", font=("Helvetica", 15, "bold")).pack(anchor="w")
+        ttk.Label(card, text="Create tables, load sample rows, or remove them. These change the account.", style="CardMuted.TLabel").pack(anchor="w", pady=(4, 12))
+        ttk.Button(card, text="Open setup", command=self.show_setup).pack(anchor="w")
+
+    def show_setup(self):
+        self._home_check += 1
+        self.clear()
+        self.status("")
+        ttk.Label(self.body, text="Setup", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(self.body, text="Create builds the empty tables. Sample rows load only when those tables are empty and their ids start at 1.", style="Muted.TLabel", wraplength=760).pack(anchor="w", pady=(8, 16))
+        buttons = ttk.Frame(self.body)
+        buttons.pack(anchor="w")
+        ttk.Button(buttons, text="Create tables", style="Accent.TButton", command=self.create_tables).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text="Load sample records", command=self.populate_tables).pack(side="left", padx=(0, 8))
+        ttk.Button(buttons, text="Drop tables", style="Danger.TButton", command=self.drop_tables).pack(side="left")
+        ttk.Label(self.body, text="Drop removes the hospital tables, children first: " + ", ".join(name.lower() for name in DROP_ORDER) + ".", style="Muted.TLabel", wraplength=760).pack(anchor="w", pady=(16, 0))
+
+    def drop_tables(self):
+        if not messagebox.askyesno("Drop tables", "This deletes the hospital tables in this account. Continue?", parent=self):
+            return
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            dropped = []
+            for table in DROP_ORDER:
+                try:
+                    cursor.execute(f"DROP TABLE {table} CASCADE CONSTRAINTS")
+                    dropped.append(table.lower())
+                except oracledb.DatabaseError as exc:
+                    code = getattr(getattr(exc, "args", [None])[0], "code", None)
+                    if code != 942:
+                        raise
+            connection.commit()
+            self.status("Dropped: " + (", ".join(dropped) or "nothing was present."))
+        except Exception as exc:
+            messagebox.showerror("Drop tables", explain(exc), parent=self)
+        finally:
+            close_cursor(connection, cursor)
+
+    def create_tables(self):
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            for statement in CREATE_STATEMENTS:
+                cursor.execute(statement)
+            self.status("Created all 9 tables.")
+        except Exception as exc:
+            messagebox.showerror("Create tables", explain(exc), parent=self)
+        finally:
+            close_cursor(connection, cursor)
+
+    def populate_tables(self):
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            for statement in INSERT_STATEMENTS:
+                cursor.execute(statement)
+            connection.commit()
+            self.status("Loaded the sample hospital records.")
+        except Exception as exc:
+            messagebox.showerror("Load sample records", explain(exc), parent=self)
+        finally:
+            close_cursor(connection, cursor)
+
+    def show_search(self):
+        self._home_check += 1
+        self.clear()
+        self.status("")
+        ttk.Label(self.body, text="Search patients", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(self.body, text="Match a first name, a last name, or both. Leave a box blank to ignore that part of the name.", style="Muted.TLabel").pack(anchor="w", pady=(8, 12))
+        form = ttk.Frame(self.body)
+        form.pack(anchor="w", fill="x")
+        first = tk.StringVar()
+        last = tk.StringVar()
+        ttk.Label(form, text="First name").grid(row=0, column=0, sticky="w")
+        ttk.Label(form, text="Last name").grid(row=0, column=1, sticky="w", padx=(12, 0))
+        first_entry = ttk.Entry(form, textvariable=first, width=28)
+        last_entry = ttk.Entry(form, textvariable=last, width=28)
+        first_entry.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        last_entry.grid(row=1, column=1, sticky="w", padx=(12, 0), pady=(4, 0))
+        tree_wrap, tree = self._tree(self.body)
+        tree_wrap.pack(fill="both", expand=True, pady=(16, 0))
+
+        def run_search(_event=None):
+            try:
+                columns, rows = query(
+                    "SELECT * FROM patient WHERE LOWER(first_name) LIKE :fname AND LOWER(last_name) LIKE :lname ORDER BY patient_id",
+                    {"fname": f"%{first.get().strip().lower()}%", "lname": f"%{last.get().strip().lower()}%"},
+                )
+            except Exception as exc:
+                messagebox.showerror("Search patients", explain(exc), parent=self)
+                return
+            self._fill_tree(tree, columns, rows)
+            word = "match" if len(rows) == 1 else "matches"
+            self.status(f"{len(rows)} {word}.")
+
+        ttk.Button(form, text="Search", style="Accent.TButton", command=run_search).grid(row=1, column=2, padx=(12, 0), pady=(4, 0))
+        first_entry.bind("<Return>", run_search)
+        last_entry.bind("<Return>", run_search)
+        first_entry.focus_set()
+
+    def show_reports(self):
+        self._home_check += 1
+        self.clear()
+        self.status("")
+        ttk.Label(self.body, text="Reports", style="Title.TLabel").pack(anchor="w")
+        # Advanced queries: doctors who also have a shift, patients still admitted (join), and medication stock grouped by prescription requirement.
+        ttk.Label(self.body, text="Shifts, current admissions, and medication stock.", style="Muted.TLabel").pack(anchor="w", pady=(8, 12))
+        buttons = ttk.Frame(self.body)
+        buttons.pack(anchor="w", fill="x")
+        note = ttk.Label(self.body, text="Choose a report.", style="Muted.TLabel", wraplength=760)
+        note.pack(anchor="w", pady=(12, 0))
+        tree_wrap, tree = self._tree(self.body)
+        tree_wrap.pack(fill="both", expand=True, pady=(8, 0))
+
+        def open_report(item):
+            _report_id, title, description, sql = item
+            try:
+                columns, rows = query(sql)
+            except Exception as exc:
+                messagebox.showerror(title, explain(exc), parent=self)
+                return
+            note.configure(text=description)
+            self._fill_tree(tree, columns, rows)
+            self.status(f"{title}: {len(rows)} rows.")
+
+        for item in REPORTS:
+            ttk.Button(buttons, text=item[1], command=lambda chosen=item: open_report(chosen)).pack(anchor="w", pady=(0, 6))
+
+    def show_table(self, name):
+        self._home_check += 1
+        status = database_status()
+        if not status["ready"]:
+            messagebox.showinfo("Set up the database first", status["error"] or "Create the tables and load the sample rows before opening a table.", parent=self)
+            self.show_home()
+            return
+        meta = TABLES[name]
+        self.clear()
+        header = ttk.Frame(self.body)
+        header.pack(fill="x")
+        ttk.Label(header, text=meta["label"], style="Title.TLabel").pack(side="left")
+        ttk.Button(header, text="Add record", style="Accent.TButton", command=lambda: self.add_record(name)).pack(side="right")
+        key_note = " and ".join(column.lower() for column in meta["pk"])
+        ttk.Label(self.body, text=f"Update and delete use the primary key: {key_note}.", style="Muted.TLabel").pack(anchor="w", pady=(6, 8))
+        tree_wrap, tree = self._tree(self.body)
+        tree_wrap.pack(fill="both", expand=True)
+        actions = ttk.Frame(self.body)
+        actions.pack(anchor="w", pady=(10, 0))
+        ttk.Button(actions, text="Update", command=lambda: self.edit_record(name, tree)).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Delete", style="Danger.TButton", command=lambda: self.delete_record(name, tree)).pack(side="left")
+        tree.bind("<Double-1>", lambda _event: self.edit_record(name, tree))
+        self.reload_table(name, tree)
+
+    def reload_table(self, name, tree):
+        try:
+            columns, rows = query(f"SELECT * FROM {name}")
+        except Exception as exc:
+            messagebox.showerror(TABLES[name]["label"], explain(exc), parent=self)
+            self._fill_tree(tree, [], [])
+            return
+        self._fill_tree(tree, columns, rows)
+        word = "record" if len(rows) == 1 else "records"
+        self.status(f"{len(rows)} {word}.")
+
+    def add_record(self, name):
+        meta = TABLES[name]
+        fields = [column for column in meta["columns"] if column["insert"]]
+        values = self.record_form(f"New {meta['label'].lower()}", fields, {})
+        if values is None:
+            return
+        names = ", ".join(column["name"].lower() for column in fields)
+        binds = ", ".join(f":{column['name'].lower()}" for column in fields)
+        payload = {column["name"].lower(): values[column["name"]] for column in fields}
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            cursor.execute(f"INSERT INTO {name} ({names}) VALUES ({binds})", payload)
+            connection.commit()
+        except Exception as exc:
+            messagebox.showerror("Add record", explain(exc), parent=self)
+            return
+        finally:
+            close_cursor(connection, cursor)
+        self.status(f"Added a {meta['label'].lower()} record.")
+        self.show_table(name)
+
+    def edit_record(self, name, tree):
+        row = self.selected_row(tree)
+        if row is None:
+            messagebox.showinfo("Update", "Select a record first.", parent=self)
+            return
+        meta = TABLES[name]
+        fields = [column for column in meta["columns"] if column["editable"] or column["name"] in meta["pk"]]
+        values = self.record_form(f"Edit {meta['label'].lower()}", fields, row, locked=set(meta["pk"]))
+        if values is None:
+            return
+        editable = [column for column in fields if column["name"] not in meta["pk"] and column["editable"]]
+        assignments = ", ".join(f"{column['name'].lower()} = :{column['name'].lower()}" for column in editable)
+        clause, key_binds = where_clause(name, {column: row[column] for column in meta["pk"]})
+        payload = {column["name"].lower(): values[column["name"]] for column in editable}
+        payload.update(key_binds)
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            cursor.execute(f"UPDATE {name} SET {assignments} WHERE {clause}", payload)
+            if cursor.rowcount == 0:
+                connection.rollback()
+                messagebox.showerror("Update", "No matching record was updated.", parent=self)
+                return
+            connection.commit()
+        except Exception as exc:
+            messagebox.showerror("Update", explain(exc), parent=self)
+            return
+        finally:
+            close_cursor(connection, cursor)
+        self.status(f"Updated the {meta['label'].lower()} record.")
+        self.show_table(name)
+
+    def delete_record(self, name, tree):
+        row = self.selected_row(tree)
+        if row is None:
+            messagebox.showinfo("Delete", "Select a record first.", parent=self)
+            return
+        if not messagebox.askyesno("Delete", "Delete this record?", parent=self):
+            return
+        meta = TABLES[name]
+        clause, key_binds = where_clause(name, {column: row[column] for column in meta["pk"]})
+        connection = cursor = None
+        try:
+            connection, cursor = open_cursor()
+            cursor.execute(f"DELETE FROM {name} WHERE {clause}", key_binds)
+            if cursor.rowcount == 0:
+                connection.rollback()
+                messagebox.showerror("Delete", "No matching record was deleted.", parent=self)
+                return
+            connection.commit()
+        except Exception as exc:
+            messagebox.showerror("Delete", explain(exc), parent=self)
+            return
+        finally:
+            close_cursor(connection, cursor)
+        self.status("Record deleted.")
+        self.show_table(name)
+
+    def selected_row(self, tree):
+        selected = tree.selection()
+        if not selected:
+            return None
+        return tree.rows[int(selected[0])]
+
+    def record_form(self, title, fields, values, locked=()):
+        dialog = tk.Toplevel(self)
+        dialog.title(title)
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.configure(background=BG)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=20)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=title, font=("Helvetica", 18, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        variables = {}
+        for index, field in enumerate(fields, start=1):
+            label = field["name"].lower().replace("_", " ")
+            if field["kind"] == "date":
+                label += "  (2026-10-05 07:00:00)"
+            ttk.Label(frame, text=label).grid(row=index, column=0, sticky="w", pady=4, padx=(0, 12))
+            variable = tk.StringVar(value=display(values.get(field["name"])))
+            variables[field["name"]] = variable
+            if field["choices"]:
+                widget = ttk.Combobox(frame, textvariable=variable, state="readonly", width=36, values=list(field["choices"]))
+            else:
+                widget = ttk.Entry(frame, textvariable=variable, width=38)
+                if field["name"] in locked or not field["editable"]:
+                    widget.configure(state="readonly")
+            widget.grid(row=index, column=1, sticky="ew", pady=4)
+        result = {}
+
+        def save():
+            try:
+                result["values"] = {field["name"]: parse_value(field, variables[field["name"]].get()) for field in fields if field["name"] not in locked}
+            except ValueError as exc:
+                messagebox.showerror("Check the form", str(exc), parent=dialog)
+                return
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=save).pack(side="right", padx=(0, 8))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.bind("<Return>", lambda _event: save())
+        dialog.update_idletasks()
+        dialog.geometry(f"+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 60}")
+        self.wait_window(dialog)
+        return result.get("values")
+
+    def _tree(self, parent):
+        wrap = ttk.Frame(parent)
+        tree = ttk.Treeview(wrap, show="headings")
+        y_scroll = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        x_scroll = ttk.Scrollbar(wrap, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        wrap.rowconfigure(0, weight=1)
+        wrap.columnconfigure(0, weight=1)
+        tree.rows = []
+        return wrap, tree
+
+    def _fill_tree(self, tree, columns, rows):
+        tree.delete(*tree.get_children())
+        tree.rows = rows
+        tree.configure(columns=columns)
+        for column in columns:
+            tree.heading(column, text=column.lower())
+            tree.column(column, width=140, minwidth=80, anchor="w", stretch=True)
+        for index, row in enumerate(rows):
+            tree.insert("", "end", iid=str(index), values=[display(row.get(column)) for column in columns])
+
+
+if __name__ == "__main__":
+    HospitalApp().mainloop()
