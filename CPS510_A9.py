@@ -1,8 +1,5 @@
 import oracledb
 
-# ==========================================
-# 1. DATABASE CONNECTION CONFIGURATION
-# ==========================================
 DB_USER = "your_username"
 DB_PASSWORD = "your_password"
 DB_DSN = "orsrv1.cs.torontomu.ca:1521/orcldb"
@@ -18,9 +15,7 @@ def get_connection():
         return None
 
 
-# ==========================================
 # 2. CORE MENU FUNCTIONS
-# ==========================================
 def drop_tables(cursor):
     #Drops all project tables safely (ignores errors if tables do not exist).
     print("\n--- Dropping Tables ---")
@@ -401,9 +396,7 @@ def query_tables(cursor):
     except oracledb.DatabaseError as e:
         print(f"[ERROR] Query failed: {e}")
 
-# ==========================================
 # 3. CRUD & SEARCH FUNCTIONS 
-# ==========================================
 def search_records(cursor):
     #Searches for a patient using both first name and last name.
     print("\n--- Search Patient Records ---")
@@ -492,9 +485,7 @@ def delete_record(cursor, conn):
         conn.rollback()
         print(f"[ERROR] Delete failed: {e}")
 
-# ==========================================
 # 4. MAIN INTERACTIVE UI LOOP
-# ==========================================
 def main():
     conn = get_connection()
     if not conn:
